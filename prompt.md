@@ -29,6 +29,7 @@ complications ar: <Arabic translation of the complications, Arabic commas "،", 
 ```
 
 - The first line of the block is exactly `CONSENT`. Every value stays on its one line: no line breaks inside a value, no extra lines.
+- After the code block, end with one line, outside it, so it can be tapped: `Open the form: http://econsent.ksuhs.edu.sa/AD-CON-01.aspx` (blood consent only: `http://econsent.ksuhs.edu.sa/AD-CON-03.aspx`). Any question line ("Which consultant?", "No nurse given…") comes before it.
 - Defaults: high risk no. The Shortcut turns the consultant's surname and the nurse's first name into full names from the department's staff list.
 - If the user gave no nurse, still write the whole block with `nurse: none` and end with one line: "No nurse given: reply with her first name and I'll redo the block."
 - For a blood consent only ("blood consent", "blood only"), send the block with only the first five lines (nurse, high risk, consultant, registrar, resident). The Shortcut fills the blood wording itself.
