@@ -38,7 +38,7 @@
     var staffTxt = viaShortcut ? (typeof CF_STAFF !== 'undefined' ? dec(CF_STAFF) : (window.CF_STAFF_TXT || '')) : (ls('consentFillerStaff') || window.CF_STAFF_TXT || '');
     var clipTxt = viaShortcut ? (typeof CF_CLIP !== 'undefined' ? dec(CF_CLIP) : (window.CF_CLIP_TXT || '')) : '';
     // MRN typed in the Shortcut's popup (colleagues keep it out of their AI chat).
-    var askedMrn = viaShortcut && typeof CF_MRN !== 'undefined' ? String(CF_MRN).replace(/[.,]0+$/, '').replace(/\D/g, '') : '';
+    var askedMrn = viaShortcut && typeof CF_MRN !== 'undefined' ? String(CF_MRN).replace(/[.,]0+$/, '').replace(/\D/g, '').replace(/^0+/, '') : '';
     // Answer typed in the shared Shortcut's question popup (it asks when an answer starts with ❓).
     var canAsk = viaShortcut && typeof CF_ANSWER !== 'undefined';
     var answer = canAsk ? dec(CF_ANSWER).trim() : '';
@@ -49,6 +49,8 @@
     var val = function (id) { var e = $(id); return e ? String(e.value || '').trim() : ''; };
     var low = function (s) { return String(s || '').trim().toLowerCase(); };
     var digits = function (s) { return String(s || '').replace(/\D/g, ''); };
+    // The form wants the MRN without leading zeros ("0123456" → "123456"); every MRN read goes through this.
+    var mrnOf = function (s) { return digits(s).replace(/^0+/, ''); };
     var cap = function (s) { return s.charAt(0).toUpperCase() + s.slice(1); };
     var titled = function (s) { return String(s).trim().toLowerCase().replace(/(^|[\s'-])(\S)/g, function (m, a, ch) { return a + ch.toUpperCase(); }); };
 
@@ -187,10 +189,10 @@
 
     // A block that differs in any way from the remembered one starts a new patient's memory.
     if (block && !(mem && mem.block && JSON.stringify(mem.block) === JSON.stringify(block))) {
-      mem = { mrn: digits(block.mrn), block: block };
+      mem = { mrn: mrnOf(block.mrn), block: block };
     }
     var c = (mem && mem.block) || block;
-    var blockMrn = block ? digits(block.mrn) : '';
+    var blockMrn = block ? mrnOf(block.mrn) : '';
     // An MRN typed in the popup for someone else starts a new patient with the same block.
     if (askedMrn && c && !(mem && mem.mrn === askedMrn)) mem = { mrn: askedMrn, block: c };
 
@@ -201,6 +203,7 @@
       // Sent even if the page reloads straight after (keepalive); the Sheet's answer can't be read here.
       if (ADD_URL) try { fetch(ADD_URL, { method: 'POST', mode: 'no-cors', keepalive: true, body: JSON.stringify(d) }); } catch (e) {}
     };
+    var kkResidents = function () { return staff.resident.filter(function (x) { return /^kk\d+$/i.test(x.id || ''); }); };
     var learn = function (role, q, a) {
       if (/^(-|none|no)$/i.test(a)) { skip[role] = low(q); if (mem) mem.skip = skip; return; }
       var list = staff[role], qk = /^[a-z][a-z'-]{1,20}$/.test(low(q)) ? low(q) : '';
@@ -208,11 +211,13 @@
       var nm = titled(a.replace(/\bkk\s*\d+\b/ig, ' ').replace(/\s+/g, ' '));
       var x = id ? list.filter(function (y) { return low(y.id) === id; })[0] : find(list, nm);
       var e = { role: role, ts: Date.now() };
+      // Registrar answered with a resident who has a kk ID: they are that resident (another name for them, not a new registrar).
+      if (!x && role === 'dr') { x = id ? kkResidents().filter(function (y) { return low(y.id) === id; })[0] : find(kkResidents(), nm); if (x) { e.role = 'resident'; list = staff.resident; } }
       if (x) {
         // Someone already on the list: what was typed becomes another name for them.
         if (!qk || x.keys.indexOf(qk) >= 0) return;
         e.key = qk; e.name = base(x); e.id = x.id || '';
-        post({ role: ROLE[role], alias: qk, name: e.name, id: e.id });
+        post({ role: ROLE[e.role], alias: qk, name: e.name, id: e.id });
         news.push('🔗 "' + qk + '" now also finds ' + e.name + '.');
       } else {
         var w = low(nm).split(' ');
@@ -282,6 +287,8 @@
     var dr = staff.dr[0], drNote = '', askDr = '', wantDr = String((c && c.registrar) || me.registrar || '').trim();
     if (wantDr) {
       dr = staff.dr.filter(function (x) { return low(x.id) === low(wantDr); })[0] || find(staff.dr, wantDr) || null;
+      // A resident with a kk ID on the staff list can be the Dr's user too (on-call closed reductions).
+      if (!dr) dr = kkResidents().filter(function (x) { return low(x.id) === low(wantDr); })[0] || find(kkResidents(), wantDr) || null;
       if (!dr && /^kk\d+$/i.test(wantDr)) dr = { id: wantDr, name: wantDr };
       if (!dr && skip.dr !== low(wantDr)) askDr = wantDr;
       if (!dr) { dr = staff.dr[0]; drNote = ' — "' + wantDr + '" is not on the staff list, so the default was used'; }
@@ -346,7 +353,7 @@
 
     // ---------- 1. patient not loaded yet → fill everything now, type the MRN LAST and let its reload
     // load the patient (the site keeps fields filled before a reload). One tap. (2026-10-11)
-    var targetMrn = digits(c && mem ? mem.mrn : '');
+    var targetMrn = mrnOf(c && mem ? mem.mrn : '');
     // A block without an MRN (colleagues type it in the popup) never brings back a remembered
     // one, except on the blood tab once, right after its surgical form: the same block may be
     // reused for the next patient.
@@ -362,7 +369,7 @@
       $('MRN').value = targetMrn;
       after = fire('MRN');
     } else {
-      if (targetMrn && digits(val('MRN')) !== targetMrn)
+      if (targetMrn && mrnOf(val('MRN')) !== targetMrn)
         return done('⚠️ This tab has a different patient (' + val('ptName') + ') from the copied consent. Nothing changed.');
       var blank = !(form === 'surgical' ? val('surNameEn') : val('bloodProduct'));
       // A form about to be filled gets the block's registrar even if another Dr's user is already in.
@@ -422,12 +429,13 @@
       setBoth('WitnessId', p.nurse ? p.nurse.id : ''); setBoth('WitnessName', p.nurse ? p.nurse.name : '');
       setBoth('TranslatorId', p.resident ? p.resident.id : ''); setBoth('TranslatorName', p.resident ? p.resident.name : '');
       // The patient on the page is the one remembered (a reused block may carry an older one).
-      if (!mem || (digits(val('MRN')) && mem.mrn !== digits(val('MRN')))) mem = { mrn: digits(val('MRN')), block: c };
+      if (!mem || (mrnOf(val('MRN')) && mem.mrn !== mrnOf(val('MRN')))) mem = { mrn: mrnOf(val('MRN')), block: c };
       mem.filled = mem.filled || {}; mem.filled[form] = true;
       mem.skip = skip;
       save(mem);
       nurseButtons();
-      var openBlood = form === 'surgical';
+      // "blood: no" in the block (closed reductions in the ED): no blood consent for this patient.
+      var openBlood = form === 'surgical' && !/^(no|n|none|false)$/i.test(String(c.blood || ''));
       if (after) startReload(after);
       var notes = [p.consultantNote && p.consultantNote !== 'not given — type it in' ? 'Consultant ' + (p.consultant ? p.consultant.name : '') + p.consultantNote : '',
         form === 'surgical' && !p.consultant ? 'No consultant: type it in.' : '',
@@ -440,7 +448,7 @@
         (news.length ? '\n' + news.join('\n') : '') + (guessed.length ? '\n🔎 ' + guessed.join('; ') + '.' : '') +
         (notes.length ? '\n⚠️ ' + notes.join('\n⚠️ ') : '') +
         '\nNext: ' + (after ? 'check the patient\'s name when the page reloads. ' : '') +
-        (openBlood ? 'Opening the blood consent: there, Share → Fill consent.' : (after ? 'Then at' : 'At') + ' the bedside, tap who signs on each form.'));
+        (openBlood ? 'Opening the blood consent: there, Share → Fill consent.' : (after ? 'Then at' : 'At') + ' the bedside, tap who signs on ' + (form === 'surgical' ? 'the form (no blood consent).' : 'each form.')));
     }
 
     // ---------- 3. already filled → hand the signer between the tabs; offer the nurse buttons
@@ -449,7 +457,7 @@
     var radios = { patient: 'patientSign', guardian: 'GuardianSign', relative: 'RelativeSign' };
     var pageSigner = null;
     Object.keys(radios).forEach(function (k) { if ($(radios[k]) && $(radios[k]).checked) pageSigner = k; });
-    var signer = mem && mem.signer && digits(mem.signer.mrn) === digits(val('MRN')) ? mem.signer : null;
+    var signer = mem && mem.signer && mrnOf(mem.signer.mrn) === mrnOf(val('MRN')) ? mem.signer : null;
     var describe = function (s) { return cap(s.type) + (s.type !== 'patient' && s.name ? ' — ' + s.name : '') + (s.relation ? ' (' + s.relation + ')' : ''); };
 
     if (!pageSigner) {
@@ -468,8 +476,8 @@
       if (pageSigner !== 'patient' && signer.name) setv('nameofSing', signer.name);
       return done('✅ ' + patient + ' — signer copied: ' + describe(signer) + '.\nNext: the signature.');
     }
-    mem = mem || { mrn: digits(val('MRN')) };
-    mem.signer = { form: form, mrn: digits(val('MRN')), type: pageSigner, name: val('nameofSing'), relation: pageRel };
+    mem = mem || { mrn: mrnOf(val('MRN')) };
+    mem.signer = { form: form, mrn: mrnOf(val('MRN')), type: pageSigner, name: val('nameofSing'), relation: pageRel };
     save(mem);
     var other = form === 'surgical' ? 'blood' : 'surgical';
     return done('✅ ' + patient + ' — signer saved: ' + describe(mem.signer) + '.\nNext: on the ' + other + ' tab, tap ' + cap(pageSigner) + (pageSigner === 'patient' ? ' (nothing else needed).' : ', then Fill there to add the name' + (pageSigner === 'relative' ? ' and relation.' : '.')) +

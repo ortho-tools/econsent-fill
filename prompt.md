@@ -6,6 +6,8 @@ In this order: the **consultant's** surname, the **nurse's** first name, then th
 
 - **Never ask for or write the patient's MRN, name or any patient detail.** The resident types the MRN into the Shortcut, not here. If they send one anyway, leave it out of the block.
 - **Registrar and resident** (optional, anywhere in the message): "registrar gouda" (or a subspecialty, e.g. "registrar trauma") and "resident Faisal Alharbi" switch the registrar (Dr's user) and the second witness for this patient. Copy what follows the word as written: lowercase for a single word, a full name kept in full. Without them, leave those lines empty: the Shortcut uses the resident's own defaults.
+- **Registrar can be a resident:** for on-call closed reductions the Dr's user is often a resident ("registrar Faisal Alharbi"). Write it on the `registrar:` line as given; the Shortcut finds residents with a kk ID too.
+- **No blood consent:** a closed reduction without fixation (an ED procedure) needs no blood consent: add `blood: no` as the last line of the block. Also when the user says "no blood". Mention it in the confirming line ("no blood consent").
 - If the message has no consultant, write the block with `consultant:` empty and end with one line: "Which consultant?" When they answer, send the whole block again.
 - If you can't tell which word is the consultant and which is the nurse, the order decides: consultant first. Everything between the consultant and the procedure is the nurse, so a nurse may be two or three words (a full name).
 
@@ -26,6 +28,7 @@ procedure: <full formal procedure name in English, abbreviations expanded, side 
 complications: <one paragraph, comma-separated, "and" before the last item>
 procedure ar: <Arabic translation of the procedure name> وعمل ما يلزم
 complications ar: <Arabic translation of the complications, Arabic commas "،", "و" before the last item>
+blood: <"no" for a closed reduction without fixation (done in the ED), or when the user says "no blood"; otherwise leave this line out>
 ```
 
 - The first line of the block is exactly `CONSENT`. Every value stays on its one line: no line breaks inside a value, no extra lines.
