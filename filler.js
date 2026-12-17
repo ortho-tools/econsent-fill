@@ -254,6 +254,10 @@
     if (pend && !(answer && Date.now() - pend.ts < 15 * 60 * 1000)) pend = null;
     var NOTLISTED = 'Not on the list…', SKIP = 'Skip', saved = false, askSpec = false, typeNew = '';
     var keep = function (k, v) { ls(k, v); saved = true; };
+    // A pick that matches none of the choices means this phone's Shortcut didn't show the list (it
+    // passed back the whole text, 2026-12-17): from then on the same questions are asked as ❓ typing.
+    var typedLists = ls('consentFillerTypedLists') === '1';
+    var listFailed = function () { if (!typedLists) { ls('consentFillerTypedLists', '1'); typedLists = true; } };
     if (pend && pend.role === 'specialty') {
       ls('consentFillerAsk', ''); pend = null;
       var picked = specOf(answer);
@@ -261,12 +265,13 @@
         // A new rotation has its own registrar and resident: asked again.
         if (picked !== specOf(ls('consentFillerSpecialty') || '')) { ls('consentFillerRegistrar', ''); ls('consentFillerResident', ''); }
         keep('consentFillerSpecialty', picked); news.push('🩺 Rotation: ' + specName(picked) + '.');
-      }
+      } else listFailed();
     } else if (pend && pend.role === 'menu') {
       ls('consentFillerAsk', ''); pend = null;
       if (/^rot/i.test(answer)) askSpec = true;
       else if (/^reg/i.test(answer)) ls('consentFillerRegistrar', '');
       else if (/^(res|wit)/i.test(answer)) ls('consentFillerResident', '');
+      else listFailed();
     }
     var phoneSpec = specOf(ls('consentFillerSpecialty') || '');
     var typedSpec = specOf((c && c.specialty) || '') || phoneSpec || specOf(me.specialty || '');
@@ -274,7 +279,10 @@
     var canPick = canAsk && me.version >= 2;
     var pick = function (role, title, items) {
       ls('consentFillerAsk', JSON.stringify({ role: role, ts: Date.now() }));
-      return done('📋 ' + title + '\n' + items.join('\n'));
+      if (!typedLists) return done('📋 ' + title + '\n' + items.join('\n'));
+      var people = role === 'pickdr' || role === 'pickres', names = items.filter(function (x) { return x !== NOTLISTED && x !== SKIP; });
+      return done('❓ ' + title + ': type ' + (names.length ? 'one of: ' + names.join(', ') : 'a name') +
+        (people ? '.\nSomeone else: type their first and last name' + (role === 'pickdr' ? ' and kk number' : '') + '. Type - to skip.' : '.'));
     };
     // How a registrar or resident shows in a list: "Gouda (trauma)", "Hayfa Alshalaan".
     var label = function (x) { var n = String(x.name || '').split(' — '); return n[0] + (n[1] ? ' (' + n[1] + ')' : ''); };
@@ -336,6 +344,9 @@
       else {
         var hit = mine(staff[pr]).filter(function (x) { return label(x) === answer; })[0] || find(staff[pr], answer.replace(/\s*\(.*\)\s*$/, ''));
         if (hit) setDefault(pr, { id: hit.id || '', name: base(hit) });
+        else if (NOPE.test(answer)) setDefault(pr, null);
+        else if (typedLists && /\s/.test(answer.trim())) { var gotp = learn(pr, '', answer); if (gotp) setDefault(pr, gotp); else typeNew = pr; }
+        else listFailed();
       }
     } else if (pend && pend.setup && DEF[pend.role]) {
       // Their own registrar or resident, typed: added for everyone, then their default.
