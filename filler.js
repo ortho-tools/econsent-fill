@@ -10,7 +10,8 @@
 //   nurse swap) — it refuses a blank surgical form, so a stale block can't fill a new patient.
 // Never submits, never signs, and never reloads a page that has ink in a signature box.
 // Answers with a message starting ✅, 👉 (tap something, then Fill again), 🔄 (reloading: Fill again), ⚠️,
-// or, for the shared Shortcut only, 🔢 (it asks the MRN) and ❓ (it asks this question, answer in CF_ANSWER).
+// or, for the shared Shortcut only, 🔢 (it asks the MRN) and ❓ (it asks this question, answer in CF_ANSWER),
+// and, for Shortcut version 2 only, 📋 (a pick list: the first line is its title, the other lines its choices; the pick in CF_ANSWER).
 (function cfMain() {
   var viaShortcut = typeof completion === 'function';
   // Bookmark runs show the answer on the page; it disappears by itself or when tapped.
@@ -58,6 +59,23 @@
     // Google Sheet as CSV (Role, Short name, Full name, ID, Notes), and the Shortcut's own
     // "my registrar: / my resident: / my hospital:" defaults.
     var staff = { dr: [], consultant: [], resident: [], nurse: [] }, me = {};
+    // ---------- specialties (2026-12-17): the Sheet's Specialty column (blank = ortho; "ortho, plastic"
+    // for both). Names are looked up in the chosen specialty first, then in everyone's.
+    var SPEC_NAME = { ortho: 'Ortho', urology: 'Urology', plastic: 'Plastic Surgery' };
+    // One word per specialty, however it was written: "Orthopedics" → ortho, "Uro"/"Euro" → urology, "Plastics" → plastic.
+    var specKey = function (s) {
+      var w = String(s || '').toLowerCase().replace(/\(.*?\)/g, ' ').replace(/[^a-z ]/g, ' ').trim().split(/\s+/)[0] || '';
+      if (/^orth/.test(w)) return 'ortho';
+      if (/^(uro|euro|urol)/.test(w)) return 'urology';
+      if (/^plast/.test(w)) return 'plastic';
+      return w;
+    };
+    var specsOf = function (cell) {
+      var out = String(cell || '').split(/\s*[,\/;&+]\s*/).map(specKey).filter(Boolean);
+      return out.length ? out : ['ortho'];
+    };
+    var specName = function (k) { return SPEC_NAME[k] || (k.charAt(0).toUpperCase() + k.slice(1)); };
+    var section = '';
     var csvRow = function (line) {
       var out = [], cur = '', q = false;
       for (var i = 0; i < line.length; i++) {
@@ -69,8 +87,14 @@
       return out.map(function (x) { return x.trim(); });
     };
     staffTxt.split(/\r?\n/).forEach(function (line) {
-      var my = line.match(/^\s*my\s+(registrar|resident|hospital)\s*:\s*(.*?)\s*$/i);
-      if (my) { if (my[2]) me[low(my[1])] = my[2]; return; }
+      var my = line.match(/^\s*my\s+(registrar|resident|hospital|specialty|speciality|rotation)\s*:\s*(.*?)\s*$/i);
+      if (my) { if (my[2]) me[/^(spec|rot)/i.test(my[1]) ? 'specialty' : low(my[1])] = my[2]; return; }
+      // Added by the version 2 Shortcut after its My defaults text: it can show 📋 pick lists.
+      var ver = line.match(/^\s*shortcut\s*:\s*(\d+)\s*$/i);
+      if (ver) { me.version = +ver[1]; return; }
+      // staff.md: "specialty: urology" puts the lines after it in that specialty (until the next one).
+      var sp = line.match(/^\s*(?:#+\s*)?specialty\s*:\s*(.*?)\s*$/i);
+      if (sp) { section = specKey(sp[1]); return; }
       var h = line.match(/^\s*hospital\s*:\s*(\S.*?)\s*$/i);
       if (h) { staff.hospital = h[1]; return; }
       var m = line.match(/^\s*[-*]?\s*(dr user|consultant|resident|nurse)\s*:\s*(.+)$/i);
@@ -78,20 +102,22 @@
         var r = csvRow(line), role = low(r[0]), key = low(r[1]), full = r[2] || r[1] || '', id = /^-?$/.test(r[3] || '') ? '' : r[3];
         if (role === 'hospital' && r[1]) staff.hospital = r[1];
         else if (!key) return;
-        else if (role === 'registrar' && id) staff.dr.push({ key: key, id: id, name: full + (r[4] ? ' — ' + r[4] : '') });
-        else if (role === 'consultant') staff.consultant.push({ key: key, name: full });
-        else if (role === 'resident' || role === 'nurse') staff[role].push({ key: key, id: id || '', name: full });
+        else if (role === 'registrar' && id) staff.dr.push({ key: key, id: id, name: full + (r[4] ? ' — ' + r[4] : ''), specs: specsOf(r[5]) });
+        else if (role === 'consultant') staff.consultant.push({ key: key, name: full, specs: specsOf(r[5]) });
+        else if (role === 'resident' || role === 'nurse') staff[role].push({ key: key, id: id || '', name: full, specs: specsOf(r[5]) });
         return;
       }
       if (!m) return;
       var p = m[2].split('|').map(function (x) { return x.trim(); });
       var role = low(m[1]) === 'dr user' ? 'dr' : low(m[1]);
+      var before = staff[role === 'dr' ? 'dr' : role].length;
       if (role === 'consultant') staff.consultant.push({ key: low(p[0]), name: p[1] || p[0] });
       // "dr user: key | ID | name" (key and name also match a subspecialty, e.g. "trauma"); old form "ID | name"
       else if (role === 'dr') staff.dr.push(p.length >= 3 ? { key: low(p[0]), id: p[1], name: p[2] } : { key: low(p[0]), id: p[0], name: p[1] || '' });
       // "key | full name" (no ID) or "key | ID | full name" (ID "-" = none)
       else if (p.length === 2) staff[role].push({ key: low(p[0]), id: '', name: p[1] });
       else staff[role].push({ key: low(p[0]), id: (p[1] && p[1] !== '-') ? p[1] : '', name: p[2] || p[0] });
+      staff[role].slice(before).forEach(function (x) { x.specs = specsOf(section); });
     });
     // A short name cell can hold several names for one person: "almuhanna, muhanna".
     ['dr', 'consultant', 'resident', 'nurse'].forEach(function (r) {
@@ -123,19 +149,28 @@
       return best <= (n.length < 6 ? 1 : 2) ? who : [];
     };
     var guessed = []; // typos read as someone, shown in the answer so a wrong guess is seen
-    var find = function (list, q) {
-      q = low(q);
-      if (!q) return null;
+    var mySpec = 'ortho'; // set once the copied block and this phone's choice are read (below)
+    var inSpec = function (x) { return !x.specs || x.specs.indexOf(mySpec) >= 0; };
+    var mine = function (list) { return list.filter(inSpec); };
+    var exact = function (list, q) {
       var one = function (f) { return list.filter(f)[0]; };
-      var hit = one(function (x) { return x.keys.indexOf(q) >= 0; }) ||
+      return one(function (x) { return x.keys.indexOf(q) >= 0; }) ||
         one(function (x) { return low(x.name) === q || low(base(x)) === q; }) ||
         one(function (x) { return x.keys.concat([base(x)]).some(function (k) { return norm(k) === norm(q); }); }) ||
         (q.length >= 3 ? one(function (x) { return low(x.name).indexOf(q) >= 0; }) : null);
+    };
+    // Someone from another specialty is used only when no one in mine fits, and the answer says so.
+    var note = function (g) { if (guessed.indexOf(g) < 0) guessed.push(g); };
+    var other = function (x, q) { if (x && !inSpec(x)) note('"' + q + '" read as ' + base(x) + ' (' + x.specs.map(specName).join(', ') + ')'); return x; };
+    var find = function (list, q) {
+      q = low(q);
+      if (!q) return null;
+      var hit = exact(mine(list), q) || other(exact(list, q), q);
       if (hit) return hit;
-      var near = close(list, q);
+      var near = close(mine(list), q);
+      if (!near.length) near = close(list, q);
       if (near.length !== 1) return null;
-      var g = '"' + q + '" read as ' + base(near[0]);
-      if (guessed.indexOf(g) < 0) guessed.push(g);
+      if (inSpec(near[0])) note('"' + q + '" read as ' + base(near[0])); else other(near[0], q);
       return near[0];
     };
 
@@ -145,7 +180,7 @@
     try { learned = JSON.parse(ls('consentFillerLearned') || '[]').filter(function (e) { return Date.now() - e.ts < 14 * 864e5; }); } catch (e) {}
     var remember = function (e) {
       var list = staff[e.role], x = list.filter(function (y) { return (e.id && low(y.id) === low(e.id)) || low(base(y)) === low(e.name); })[0];
-      if (!x) list.push(x = { key: e.key, keys: [], id: e.id || '', name: e.name });
+      if (!x) list.push(x = { key: e.key, keys: [], id: e.id || '', name: e.name, specs: [e.spec || 'ortho'] });
       if (x.keys.indexOf(e.key) < 0) x.keys.push(e.key);
     };
     learned.forEach(remember);
@@ -196,52 +231,144 @@
     // An MRN typed in the popup for someone else starts a new patient with the same block.
     if (askedMrn && c && !(mem && mem.mrn === askedMrn)) mem = { mrn: askedMrn, block: c };
 
+    var news = [];
+    // ---------- specialty: the block's "specialty:" (this patient only), else this phone's pick from
+    // the 📋 list (localStorage, kept until picked again), else "my specialty:", else ortho.
+    var allSpecs = ['ortho'];
+    ['dr', 'consultant', 'resident', 'nurse'].forEach(function (r) { staff[r].forEach(function (x) { x.specs.forEach(function (k) { if (allSpecs.indexOf(k) < 0) allSpecs.push(k); }); }); });
+    // A typed specialty is matched to the known ones: a prefix ("uro", "plast") or a small typo ("urolgy", "euro").
+    var specOf = function (s) {
+      var k = specKey(s);
+      if (!k) return '';
+      if (allSpecs.indexOf(k) >= 0) return k;
+      var hit = allSpecs.filter(function (a) { return a.indexOf(k) === 0 || k.indexOf(a) === 0 || specKey(specName(a)) === k; })[0];
+      if (hit) return hit;
+      var near = allSpecs.filter(function (a) { return dist(k, a) <= (k.length < 6 ? 1 : 2) || dist(k, a.slice(0, k.length)) <= 1; });
+      return near.length === 1 ? near[0] : '';
+    };
+    // ---------- this phone's defaults, chosen from 📋 lists (version 2 Shortcut, 2026-12-17): rotation,
+    // registrar (kk ID) and second witness (full name), kept in localStorage until changed. "-" = none
+    // chosen (the first one on the list). Fill on any non-form eConsent page offers to change them.
+    var pend = null;
+    try { pend = JSON.parse(ls('consentFillerAsk') || 'null'); } catch (e) {}
+    if (pend && !(answer && Date.now() - pend.ts < 15 * 60 * 1000)) pend = null;
+    var NOTLISTED = 'Not on the list…', SKIP = 'Skip', saved = false, askSpec = false, typeNew = '';
+    var keep = function (k, v) { ls(k, v); saved = true; };
+    if (pend && pend.role === 'specialty') {
+      ls('consentFillerAsk', ''); pend = null;
+      var picked = specOf(answer);
+      if (picked) {
+        // A new rotation has its own registrar and resident: asked again.
+        if (picked !== specOf(ls('consentFillerSpecialty') || '')) { ls('consentFillerRegistrar', ''); ls('consentFillerResident', ''); }
+        keep('consentFillerSpecialty', picked); news.push('🩺 Rotation: ' + specName(picked) + '.');
+      }
+    } else if (pend && pend.role === 'menu') {
+      ls('consentFillerAsk', ''); pend = null;
+      if (/^rot/i.test(answer)) askSpec = true;
+      else if (/^reg/i.test(answer)) ls('consentFillerRegistrar', '');
+      else if (/^(res|wit)/i.test(answer)) ls('consentFillerResident', '');
+    }
+    var phoneSpec = specOf(ls('consentFillerSpecialty') || '');
+    var typedSpec = specOf((c && c.specialty) || '') || phoneSpec || specOf(me.specialty || '');
+    mySpec = typedSpec || 'ortho';
+    var canPick = canAsk && me.version >= 2;
+    var pick = function (role, title, items) {
+      ls('consentFillerAsk', JSON.stringify({ role: role, ts: Date.now() }));
+      return done('📋 ' + title + '\n' + items.join('\n'));
+    };
+    // How a registrar or resident shows in a list: "Gouda (trauma)", "Hayfa Alshalaan".
+    var label = function (x) { var n = String(x.name || '').split(' — '); return n[0] + (n[1] ? ' (' + n[1] + ')' : ''); };
+
     // ---------- the answer to the last ❓ question (who it was about is kept in localStorage)
     var ROLE = { dr: 'registrar', consultant: 'consultant', resident: 'resident', nurse: 'nurse' };
-    var skip = (mem && mem.skip) || {}, news = [], retry = '';
+    var skip = (mem && mem.skip) || {}, retry = '';
     var post = function (d) {
       // Sent even if the page reloads straight after (keepalive); the Sheet's answer can't be read here.
       if (ADD_URL) try { fetch(ADD_URL, { method: 'POST', mode: 'no-cors', keepalive: true, body: JSON.stringify(d) }); } catch (e) {}
     };
     var kkResidents = function () { return staff.resident.filter(function (x) { return /^kk\d+$/i.test(x.id || ''); }); };
+    // "-", "none", "skip", or the popup's own words typed back ("to leave no nurse", "leave it empty").
+    var NOPE = /^\s*(-|none|no|nobody|skip|n\/a|(to\s+)?(leave|use)\b.*|no\s+(nurse|one|resident|consultant|registrar)\b.*)\s*$/i;
     var learn = function (role, q, a) {
-      if (/^(-|none|no)$/i.test(a)) { skip[role] = low(q); if (mem) mem.skip = skip; return; }
+      if (NOPE.test(a)) { skip[role] = low(q); if (mem) mem.skip = skip; return null; }
       var list = staff[role], qk = /^[a-z][a-z'-]{1,20}$/.test(low(q)) ? low(q) : '';
       var id = role === 'dr' ? (a.match(/\bkk\s*\d{4,8}\b/i) || [''])[0].replace(/\s/g, '').toLowerCase() : '';
       var nm = titled(a.replace(/\bkk\s*\d+\b/ig, ' ').replace(/\s+/g, ' '));
       var x = id ? list.filter(function (y) { return low(y.id) === id; })[0] : find(list, nm);
+      var who = function (y) { return y ? { id: y.id || '', name: base(y) } : null; };
       var e = { role: role, ts: Date.now() };
       // Registrar answered with a resident who has a kk ID: they are that resident (another name for them, not a new registrar).
       if (!x && role === 'dr') { x = id ? kkResidents().filter(function (y) { return low(y.id) === id; })[0] : find(kkResidents(), nm); if (x) { e.role = 'resident'; list = staff.resident; } }
       if (x) {
         // Someone already on the list: what was typed becomes another name for them.
-        if (!qk || x.keys.indexOf(qk) >= 0) return;
+        if (!qk || x.keys.indexOf(qk) >= 0) return who(x);
         e.key = qk; e.name = base(x); e.id = x.id || '';
         post({ role: ROLE[e.role], alias: qk, name: e.name, id: e.id });
         news.push('🔗 "' + qk + '" now also finds ' + e.name + '.');
       } else {
         var w = low(nm).split(' ');
-        if (role === 'dr' && !id) { retry = 'The kk number is needed (it is the registrar\'s user on the form).'; return; }
-        if (w.length < 2 || !/^[A-Za-z' -]{3,60}$/.test(nm)) { retry = 'Please type the first and last name in English.'; return; }
-        var taken = function (k) { return list.some(function (y) { return y.keys.indexOf(k) >= 0; }); };
+        if (role === 'dr' && !id) { retry = 'The kk number is needed (it is the registrar\'s user on the form).'; return null; }
+        if (w.length < 2 || !/^[A-Za-z' -]{3,60}$/.test(nm)) { retry = 'Please type the first and last name in English.'; return null; }
+        var taken = function (k) { return mine(list).some(function (y) { return y.keys.indexOf(k) >= 0; }); };
         var last = w[w.length - 1];
         e.key = [qk].concat(role === 'consultant' ? [last, last + w[0].charAt(0)] : [w[0], w[0] + w[1].charAt(0)])
           .filter(function (k) { return /^[a-z][a-z'-]+$/.test(k) && !taken(k); })[0];
-        if (!e.key) { retry = 'That name is already used: add a second name.'; return; }
-        e.name = nm; e.id = id;
-        post({ role: ROLE[role], key: e.key, name: nm, id: id });
+        if (!e.key) { retry = 'That name is already used: add a second name.'; return null; }
+        e.name = nm; e.id = id; e.spec = mySpec;
+        post({ role: ROLE[role], key: e.key, name: nm, id: id, specialty: mySpec });
         news.push(ADD_URL ? '➕ ' + nm + ' added to the staff list for everyone.' : '⚠️ ' + nm + ' is not on the staff list: add them to the Sheet.');
       }
       remember(e); learned.push(e);
       ls('consentFillerLearned', JSON.stringify(learned));
+      return x ? who(x) : { id: e.id || '', name: e.name };
     };
-    var pend = null;
-    try { pend = JSON.parse(ls('consentFillerAsk') || 'null'); } catch (e) {}
-    if (pend && answer && staff[pend.role] && Date.now() - pend.ts < 15 * 60 * 1000) { ls('consentFillerAsk', ''); news = pend.news || []; learn(pend.role, pend.q, answer); }
+    var DEF = { dr: 'consentFillerRegistrar', resident: 'consentFillerResident' };
+    var setDefault = function (role, x) {
+      keep(DEF[role], x ? (role === 'dr' ? x.id : x.name) : '-');
+      news.push((role === 'dr' ? 'Registrar' : 'Witness 2') + ': ' + (x ? x.name : 'none chosen (the first on the list)') + ' (your default).');
+    };
+    if (pend && (pend.role === 'pickdr' || pend.role === 'pickres')) {
+      // A pick from the registrar or resident list, or "Not on the list…" → type them (next ❓).
+      ls('consentFillerAsk', '');
+      var pr = pend.role === 'pickdr' ? 'dr' : 'resident';
+      if (answer === NOTLISTED || /^not on the list/i.test(answer)) typeNew = pr;
+      else if (answer === SKIP) setDefault(pr, null);
+      else {
+        var hit = mine(staff[pr]).filter(function (x) { return label(x) === answer; })[0] || find(staff[pr], answer.replace(/\s*\(.*\)\s*$/, ''));
+        if (hit) setDefault(pr, { id: hit.id || '', name: base(hit) });
+      }
+    } else if (pend && pend.setup && DEF[pend.role]) {
+      // Their own registrar or resident, typed: added for everyone, then their default.
+      ls('consentFillerAsk', '');
+      if (NOPE.test(answer)) setDefault(pend.role, null);
+      else { var got = learn(pend.role, '', answer); if (got) setDefault(pend.role, got); else typeNew = pend.role; }
+    } else if (pend && staff[pend.role]) { ls('consentFillerAsk', ''); news = pend.news || []; learn(pend.role, pend.q, answer); }
 
     var diag = '\n(Clipboard: ' + clipKind + ', ' + clipTxt.length + ' characters, starts "' + clipTxt.slice(0, 12).replace(/\d/g, '#') + '", ' + (block ? 'block found with ' + Object.keys(block).join(', ') : 'no CONSENT line') +
-      '; staff list: ' + staff.dr.length + ' Dr user, ' + staff.consultant.length + ' consultants, ' + staff.nurse.length + ' nurses.)';
+      '; staff list (' + specName(mySpec) + '): ' + mine(staff.dr).length + ' Dr user, ' + mine(staff.consultant).length + ' consultants, ' + mine(staff.nurse).length + ' nurses.)';
     var form = /AD-CON-01/i.test(location.pathname) ? 'surgical' : /AD-CON-03/i.test(location.pathname) ? 'blood' : null;
+    var phoneReg = ls('consentFillerRegistrar') || '', phoneRes = ls('consentFillerResident') || '';
+    if (canPick) {
+      // Setup on the first fill (any page), one list at a time: rotation, registrar, second witness.
+      var listOf = function (r) { return mine(staff[r]).slice().sort(function (a, b) { return label(a).localeCompare(label(b)); }).map(label); };
+      if (typeNew) {
+        ls('consentFillerAsk', JSON.stringify({ role: typeNew, q: '', setup: true, ts: Date.now() }));
+        return done('❓ ' + (retry ? retry + '\n' : '') + (typeNew === 'dr'
+          ? 'Your usual registrar: type their full name and kk number (e.g. Ahmed Ali kk123456)'
+          : 'Your usual second witness (resident): type the full name, first and last, in English') +
+          '. They are added to the ' + specName(mySpec) + ' list for everyone. Type - to skip.');
+      }
+      if (askSpec || (!typedSpec && allSpecs.length > 1))
+        return pick('specialty', 'Your rotation' + (askSpec ? '' : ' (asked once: change it later with Share → Fill consent on the eConsent home page)'),
+          allSpecs.map(function (k) { return specName(k) + (k === phoneSpec ? ' (now)' : ''); }));
+      if (!me.registrar && !phoneReg) return pick('pickdr', 'Your usual registrar (' + specName(mySpec) + ')', listOf('dr').concat([NOTLISTED, SKIP]));
+      if (!me.resident && !phoneRes) return pick('pickres', 'Your usual second witness (' + specName(mySpec) + ' resident)', listOf('resident').concat([NOTLISTED, SKIP]));
+      var drNow = phoneReg && phoneReg !== '-' ? (staff.dr.concat(staff.resident).filter(function (x) { return low(x.id) === low(phoneReg); })[0] || { name: phoneReg }) : null;
+      var now = ['Rotation: ' + specName(mySpec), 'Registrar: ' + (drNow ? base(drNow) : me.registrar || 'first on the list'),
+        'Resident: ' + (phoneRes && phoneRes !== '-' ? phoneRes : me.resident || 'first on the list')];
+      if (!form && saved) return done('✅ Saved on this phone: ' + now.join(' · ') + (news.length ? '\n' + news.join('\n') : '') + '\nNext: open the surgical consent and Fill as usual.');
+      if (!form) return pick('menu', 'Change your defaults', now);
+    }
     if (!form) return done('⚠️ Open the surgical (AD-CON-01) or blood (AD-CON-03) consent first.');
 
     // The bookmark never starts a patient: that needs Claude's block, read by Share → Fill consent.
@@ -283,15 +410,19 @@
     var fire = function (id) { return "document.getElementById('" + id + "').dispatchEvent(new Event('change',{bubbles:true}));"; }; // the site's own onchange reloads
 
     // Registrar (Dr's user): the block's "registrar:" if given (a name, subspecialty or ID), else the first line.
-    if (!staff.dr.length) return done('⚠️ No registrar in the staff list.');
-    var dr = staff.dr[0], drNote = '', askDr = '', wantDr = String((c && c.registrar) || me.registrar || '').trim();
+    var drDefault = mine(staff.dr)[0] || null;
+    var dr = drDefault, drNote = '', askDr = '', wantDr = String((c && c.registrar) || me.registrar || (phoneReg !== '-' ? phoneReg : '') || '').trim();
+    if (!dr && !wantDr) return done('⚠️ No ' + specName(mySpec) + ' registrar on the staff list. Write your registrar after "my registrar:" in the Shortcut, or ask for one to be added to the Sheet.');
     if (wantDr) {
       dr = staff.dr.filter(function (x) { return low(x.id) === low(wantDr); })[0] || find(staff.dr, wantDr) || null;
       // A resident with a kk ID on the staff list can be the Dr's user too (on-call closed reductions).
       if (!dr) dr = kkResidents().filter(function (x) { return low(x.id) === low(wantDr); })[0] || find(kkResidents(), wantDr) || null;
       if (!dr && /^kk\d+$/i.test(wantDr)) dr = { id: wantDr, name: wantDr };
       if (!dr && skip.dr !== low(wantDr)) askDr = wantDr;
-      if (!dr) { dr = staff.dr[0]; drNote = ' — "' + wantDr + '" is not on the staff list, so the default was used'; }
+      if (!dr && drDefault) { dr = drDefault; drNote = ' — "' + wantDr + '" is not on the staff list, so the default was used'; }
+      // No default in this specialty: the ❓ popup asks for them (dr stays empty until it's answered).
+      if (!dr && !(askDr && canAsk)) return done('⚠️ Registrar "' + wantDr + '" is not on the staff list and there is no ' + specName(mySpec) + ' default.');
+      if (!dr) dr = { id: '', name: '' };
     }
 
     // Hospital dropdown: choose it if empty (staff list "hospital:" line, else KKUH).
@@ -308,12 +439,12 @@
       // Single names not on the list are asked in the ❓ popup (shared Shortcut); "-" skips one.
       var unknown = [], skipped = function (role, q) { return skip[role] === low(q); };
       // Resident (witness 2): the block's "resident:" if given; a full name not on the list is used as written.
-      var resident = null, residentNote = '', rq = String(c.resident || me.resident || '').trim();
+      var resident = null, residentNote = '', rq = String(c.resident || me.resident || (phoneRes !== '-' ? phoneRes : '') || '').trim();
       if (rq && !skipped('resident', rq)) {
         resident = find(staff.resident, rq);
         if (!resident && /\s/.test(rq)) { resident = { id: '', name: titled(rq) }; residentNote = ' (not on the staff list)'; }
         if (!resident) { residentNote = ' — "' + rq + '" is not on the staff list: type the full name'; unknown.push({ role: 'resident', q: rq }); }
-      } else if (!rq) resident = staff.resident[0] || null;
+      } else if (!rq) resident = mine(staff.resident)[0] || null;
       // Several consultants on the list → never guess; one → it's the default. A surname not on
       // the list is used as written and flagged.
       var cq = String(c.consultant || '').trim(), consultant = find(staff.consultant, cq), consultantNote = '';
@@ -321,7 +452,7 @@
         consultant = { name: titled(cq) }; consultantNote = ' (not on the staff list — check the spelling)';
         if (!/\s/.test(cq)) unknown.push({ role: 'consultant', q: cq });
       }
-      if (!consultant && !cq && staff.consultant.length === 1) consultant = staff.consultant[0];
+      if (!consultant && !cq && mine(staff.consultant).length === 1) consultant = mine(staff.consultant)[0];
       if (!consultant) consultantNote = 'not given — type it in';
       var nurse = null, q = String((mem && mem.nurse) || c.nurse || '').trim();
       if (q && !/^(none|no|-)$/i.test(q) && !skipped('nurse', q)) {
@@ -373,7 +504,7 @@
         return done('⚠️ This tab has a different patient (' + val('ptName') + ') from the copied consent. Nothing changed.');
       var blank = !(form === 'surgical' ? val('surNameEn') : val('bloodProduct'));
       // A form about to be filled gets the block's registrar even if another Dr's user is already in.
-      if ((blank && low(val('drNo')) !== low(dr.id)) || (!val('doctorNoEn') && !val('doctorName'))) {
+      if (dr.id && ((blank && low(val('drNo')) !== low(dr.id)) || (!val('doctorNoEn') && !val('doctorName')))) {
         if (inked) return done('⚠️ A signature is already on this page, so I won\'t change Dr\'s user.');
         $('drNo').value = dr.id; after = fire('drNo');
       }
@@ -390,11 +521,11 @@
 
     // Nurse buttons under the witness box. Inline onclick so they keep working after this script ends.
     var nurseButtons = function () {
-      var w = $('WitnessName'); if (!w || $('cfNurses') || !staff.nurse.length) return;
+      var w = $('WitnessName'), nurses = mine(staff.nurse); if (!w || $('cfNurses') || !nurses.length) return;
       var box = document.createElement('div');
       box.id = 'cfNurses';
       box.style.cssText = 'margin:8px 0;padding:8px;border:2px solid #e8a400;border-radius:8px;font:14px -apple-system,sans-serif';
-      box.innerHTML = '<div style="margin-bottom:6px">Witness nurse:</div>' + staff.nurse.map(function (n) {
+      box.innerHTML = '<div style="margin-bottom:6px">Witness nurse:</div>' + nurses.map(function (n) {
         var js = "var s=function(i,v){var e=document.getElementById(i);if(e)e.value=v;};" +
           "s('WitnessId'," + JSON.stringify(n.id) + ");s('WitnessIdAr'," + JSON.stringify(n.id) + ");" +
           "s('WitnessName'," + JSON.stringify(n.name) + ");s('WitnessNameAr'," + JSON.stringify(n.name) + ");" +
@@ -444,7 +575,7 @@
         drNote ? 'Registrar' + drNote + '.' : '', p.residentNote ? 'Witness 2' + p.residentNote + '.' : ''].filter(Boolean);
       return done('✅ ' + (after ? cap(form) : patient + ' — ' + form) + ' consent filled.\n' +
         [form === 'surgical' && p.consultant ? p.consultant.name : '', p.nurse ? 'nurse ' + p.nurse.name.split(' ')[0] : 'no nurse',
-          'registrar ' + (dr.name || dr.id).split(' — ')[0].split(' ')[0], p.resident ? 'witness ' + p.resident.name.split(' ')[0] : '', high ? 'HIGH RISK' : ''].filter(Boolean).join(' · ') +
+          'registrar ' + (dr.name || dr.id).split(' — ')[0].split(' ')[0], p.resident ? 'witness ' + p.resident.name.split(' ')[0] : '', high ? 'HIGH RISK' : '', mySpec !== 'ortho' ? specName(mySpec) : ''].filter(Boolean).join(' · ') +
         (news.length ? '\n' + news.join('\n') : '') + (guessed.length ? '\n🔎 ' + guessed.join('; ') + '.' : '') +
         (notes.length ? '\n⚠️ ' + notes.join('\n⚠️ ') : '') +
         '\nNext: ' + (after ? 'check the patient\'s name when the page reloads. ' : '') +
@@ -468,7 +599,7 @@
           (signer.type === 'patient' ? ' (the name fills itself).' : ', then Fill again to add ' + describe(signer).replace(/^\w+ — /, '') + '.'));
       }
       return done('✅ ' + patient + ' — already filled.\nNext: tap who signs.' +
-        (staff.nurse.length ? ' Different nurse? Tap her name in the yellow box.' : ''));
+        (mine(staff.nurse).length ? ' Different nurse? Tap her name in the yellow box.' : ''));
     }
     var pageRel = pageSigner === 'relative' ? val('RelativeRelation') : '';
     if (signer && signer.form !== form && signer.type === pageSigner) {
@@ -481,7 +612,7 @@
     save(mem);
     var other = form === 'surgical' ? 'blood' : 'surgical';
     return done('✅ ' + patient + ' — signer saved: ' + describe(mem.signer) + '.\nNext: on the ' + other + ' tab, tap ' + cap(pageSigner) + (pageSigner === 'patient' ? ' (nothing else needed).' : ', then Fill there to add the name' + (pageSigner === 'relative' ? ' and relation.' : '.')) +
-      (staff.nurse.length ? '\nDifferent nurse? Tap her name in the yellow box.' : ''));
+      (mine(staff.nurse).length ? '\nDifferent nurse? Tap her name in the yellow box.' : ''));
   } catch (err) {
     return done('⚠️ Filler crashed: ' + (err && err.message));
   }
